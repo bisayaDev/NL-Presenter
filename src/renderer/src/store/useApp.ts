@@ -28,7 +28,7 @@ import type {
   CopyrightSettings
 } from '@shared/types'
 import { hasChords, stripChords } from '@shared/chords'
-import type { BackgroundCue, BeatPulse, CameraLook, CameraOverlay } from '@shared/types'
+import type { BackgroundCue, BeatPulse, CameraLook, CameraOverlay, CloudSongsChanged } from '@shared/types'
 import { cleanLook, cleanOverlay, DEFAULT_CAMERA_OVERLAY, isDefaultLook } from '@shared/camera'
 import { beatsPerBar, type StageTempo } from '@shared/tempo'
 import { languageText, plainLanguages, splitLanguages } from '@shared/bilingual'
@@ -221,7 +221,10 @@ interface AppState {
   updateItem: (id: string, patch: Partial<Pick<ServiceItem, 'title' | 'collapsed' | 'color'>>) => void
   openSongEditor: (id: string | 'new' | null) => void
   saveSong: (song: Song) => Promise<Song>
-  deleteSong: (id: string) => Promise<void>
+  /** keepInLibrary: a cloud-synced song is deleted only on this computer. */
+  deleteSong: (id: string, keepInLibrary?: boolean) => Promise<void>
+  /** The cloud library sync changed the song library (main process already saved it). */
+  applyCloudSongs: (c: CloudSongsChanged) => void
   updateCountdown: (patch: Partial<CountdownState>) => void
   countdownStart: () => void
   countdownPause: () => void
@@ -761,10 +764,20 @@ export const useApp = create<AppState>()((set, get) => ({
     return saved
   },
 
-  deleteSong: async (id) => {
-    await window.nl.data.deleteSong(id)
+  deleteSong: async (id, keepInLibrary) => {
+    await window.nl.data.deleteSong(id, keepInLibrary)
     set((s) => ({ songs: s.songs.filter((x) => x.id !== id) }))
   },
+
+  applyCloudSongs: ({ songs, renamed }) =>
+    set((s) => {
+      // The open service keeps its own copies of the slides (nothing changes on screen mid-service); only items
+      // whose song was merged into the library's copy follow the new id.
+      if (!renamed.length) return { songs }
+      const to = new Map(renamed)
+      const items = s.service.items.map((it) => (it.sourceId && to.has(it.sourceId) ? { ...it, sourceId: to.get(it.sourceId) } : it))
+      return { songs, service: { ...s.service, items } }
+    }),
 
   updateCountdown: (patch) =>
     set((s) => {

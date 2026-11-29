@@ -86,6 +86,22 @@ export const IPC = {
   updateStatus: 'update:status',
   updateCheck: 'update:check',
   updateAvailable: 'update:available',
+
+  // Private cloud song library.
+  cloudStatus: 'cloud:status', // also main → operator when it changes
+  cloudPreview: 'cloud:preview',
+  cloudJoin: 'cloud:join',
+  cloudLeave: 'cloud:leave',
+  cloudSync: 'cloud:sync',
+  cloudCode: 'cloud:code', // the joined library's full access code (only when the user shows it)
+  cloudLibrary: 'cloud:library',
+  cloudUpload: 'cloud:upload',
+  cloudDownload: 'cloud:download',
+  cloudRemove: 'cloud:remove',
+  cloudConflicts: 'cloud:conflicts',
+  cloudResolve: 'cloud:resolve',
+  cloudContact: 'cloud:contact',
+  cloudSongsChanged: 'cloud:songs-changed', // main → operator
   updateOpen: 'update:open',
   uiZoomGet: 'ui:zoom-get',
   uiZoomSet: 'ui:zoom-set',

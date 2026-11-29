@@ -9,6 +9,14 @@ import type {
   BibleInfo,
   BibleInstallProgress,
   Bootstrap,
+  CloudConflict,
+  CloudConflictChoice,
+  CloudDuplicateChoice,
+  CloudLibrarySong,
+  CloudPreview,
+  CloudTransfer,
+  CloudSongsChanged,
+  CloudStatus,
   UpdateInfo,
   UpdateStatus,
   ChatMessage,
@@ -83,7 +91,8 @@ const api = {
     bootstrap: (): Promise<Bootstrap> => ipcRenderer.invoke(IPC.bootstrap),
     saveSong: (s: Song): Promise<Song> => ipcRenderer.invoke(IPC.songSave, s),
     saveSongs: (s: Song[]): Promise<void> => ipcRenderer.invoke(IPC.songsSaveMany, s),
-    deleteSong: (id: string): Promise<void> => ipcRenderer.invoke(IPC.songDelete, id),
+    /** keepInLibrary: a cloud-synced song is deleted only on this computer. */
+    deleteSong: (id: string, keepInLibrary?: boolean): Promise<void> => ipcRenderer.invoke(IPC.songDelete, id, keepInLibrary),
     saveService: (s: Service): Promise<void> => ipcRenderer.invoke(IPC.serviceSave, s),
     listServices: (): Promise<ServiceSummary[]> => ipcRenderer.invoke(IPC.serviceList),
     getService: (id: string): Promise<Service | null> => ipcRenderer.invoke(IPC.serviceGet, id),
@@ -188,6 +197,32 @@ const api = {
     /** Opens the release page in the browser. */
     open: (): Promise<void> => ipcRenderer.invoke(IPC.updateOpen),
     onAvailable: (cb: (info: UpdateInfo) => void) => subscribe(IPC.updateAvailable, cb)
+  },
+  /** Private cloud song library (access code from the developer). */
+  cloud: {
+    status: (): Promise<CloudStatus> => ipcRenderer.invoke(IPC.cloudStatus),
+    onStatus: (cb: (s: CloudStatus) => void) => subscribe(IPC.cloudStatus, cb),
+    /** What a code opens, without joining. */
+    preview: (code: string): Promise<CloudPreview> => ipcRenderer.invoke(IPC.cloudPreview, code),
+    /** Join and start the first sync (its result arrives through onStatus / onSongs). */
+    join: (code: string): Promise<CloudPreview> => ipcRenderer.invoke(IPC.cloudJoin, code),
+    leave: (): Promise<CloudStatus> => ipcRenderer.invoke(IPC.cloudLeave),
+    sync: (): Promise<CloudStatus> => ipcRenderer.invoke(IPC.cloudSync),
+    /** The joined library's full access code (to show or copy). */
+    code: (): Promise<string | null> => ipcRenderer.invoke(IPC.cloudCode),
+    library: (): Promise<CloudLibrarySong[]> => ipcRenderer.invoke(IPC.cloudLibrary),
+    /** Without a choice for each duplicate title, nothing moves and the duplicates come back. */
+    upload: (ids: string[], choices?: Record<string, CloudDuplicateChoice>): Promise<CloudTransfer> =>
+      ipcRenderer.invoke(IPC.cloudUpload, ids, choices),
+    download: (ids: string[], choices?: Record<string, CloudDuplicateChoice>): Promise<CloudTransfer> =>
+      ipcRenderer.invoke(IPC.cloudDownload, ids, choices),
+    /** Take songs out of the library for everyone (copies on computers stay). */
+    remove: (ids: string[]): Promise<CloudTransfer> => ipcRenderer.invoke(IPC.cloudRemove, ids),
+    conflicts: (): Promise<CloudConflict[]> => ipcRenderer.invoke(IPC.cloudConflicts),
+    resolve: (id: string, choice: CloudConflictChoice): Promise<void> => ipcRenderer.invoke(IPC.cloudResolve, id, choice),
+    /** Opens an email to the developer (to ask for a code). */
+    contact: (subject: string, body: string): Promise<void> => ipcRenderer.invoke(IPC.cloudContact, subject, body),
+    onSongs: (cb: (c: CloudSongsChanged) => void) => subscribe(IPC.cloudSongsChanged, cb)
   },
   /** Operator window interface size (zoom factor, saved). */
   uiZoom: {

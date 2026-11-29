@@ -140,6 +140,8 @@ export default function OperatorApp() {
       initDownloads()
     })
   }, [])
+  // Cloud song library: songs another computer added, changed or deleted.
+  useEffect(() => window.nl.cloud.onSongs((c) => useApp.getState().applyCloudSongs(c)), [])
   useLiveSync()
   useShortcuts()
 

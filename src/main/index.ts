@@ -11,6 +11,24 @@ import { createBackup, restoreBackup } from './backup'
 import { autoBackupStatus, initAutoBackup, quitBackupWanted, runAutoBackup, setAutoBackup } from './autoBackup'
 import { printHtml, printToPdf } from './print'
 import { checkForUpdate, startUpdateChecks, updateStatus } from './updates'
+import {
+  cloudStatus,
+  conflicts,
+  downloadSongs,
+  initCloudSync,
+  joinLibrary,
+  leaveLibrary,
+  libraryCode,
+  librarySongs,
+  previewCode,
+  removeFromLibrary,
+  resolveConflict,
+  songDeleted,
+  songsEdited,
+  syncNow,
+  uploadSongs
+} from './cloudSync'
+import { SUPPORT_EMAIL } from '@shared/cloud'
 import * as db from './db'
 import { parseBibleXml } from './zefania'
 import { bibleCatalog, initBibleLibrary, installLibraryBible } from './bibleLibrary'
@@ -250,9 +268,44 @@ function registerIpc(): void {
     service: db.getService(String(db.getSettings().currentServiceId ?? '')) ?? db.getLatestService(),
     settings: db.getSettings()
   }))
-  ipcMain.handle(IPC.songSave, (_e, song: Song) => db.saveSong(song))
-  ipcMain.handle(IPC.songsSaveMany, (_e, songs: Song[]) => db.saveSongs(songs))
-  ipcMain.handle(IPC.songDelete, (_e, id: string) => db.deleteSong(id))
+  ipcMain.handle(IPC.songSave, (_e, song: Song) => {
+    const saved = db.saveSong(song)
+    songsEdited()
+    return saved
+  })
+  ipcMain.handle(IPC.songsSaveMany, (_e, songs: Song[]) => {
+    db.saveSongs(songs)
+    songsEdited()
+  })
+  // keepInLibrary: a song synced with the cloud library is deleted only here (the library keeps it).
+  ipcMain.handle(IPC.songDelete, (_e, id: string, keepInLibrary?: boolean) => {
+    db.deleteSong(id)
+    songDeleted(id, keepInLibrary === true)
+  })
+  // ----- private cloud song library -----
+  ipcMain.handle(IPC.cloudStatus, () => cloudStatus())
+  ipcMain.handle(IPC.cloudPreview, (_e, code: string) => previewCode(String(code ?? '')))
+  ipcMain.handle(IPC.cloudJoin, (_e, code: string) => joinLibrary(String(code ?? '')))
+  ipcMain.handle(IPC.cloudLeave, () => leaveLibrary())
+  ipcMain.handle(IPC.cloudSync, () => syncNow())
+  ipcMain.handle(IPC.cloudCode, () => libraryCode())
+  ipcMain.handle(IPC.cloudLibrary, () => librarySongs())
+  const ids = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const picks = (v: unknown): Record<string, 'replace' | 'both'> =>
+    Object.fromEntries(
+      Object.entries(v && typeof v === 'object' ? v : {}).filter((e): e is [string, 'replace' | 'both'] => e[1] === 'replace' || e[1] === 'both')
+    )
+  ipcMain.handle(IPC.cloudUpload, (_e, list: unknown, choices: unknown) => uploadSongs(ids(list), picks(choices)))
+  ipcMain.handle(IPC.cloudDownload, (_e, list: unknown, choices: unknown) => downloadSongs(ids(list), picks(choices)))
+  ipcMain.handle(IPC.cloudRemove, (_e, list: unknown) => removeFromLibrary(ids(list)))
+  ipcMain.handle(IPC.cloudConflicts, () => conflicts())
+  ipcMain.handle(IPC.cloudResolve, (_e, id: string, choice: string) => {
+    if (choice === 'library' || choice === 'mine' || choice === 'both') resolveConflict(String(id), choice)
+  })
+  ipcMain.handle(IPC.cloudContact, (_e, subject: string, body: string) => {
+    const q = `subject=${encodeURIComponent(String(subject ?? ''))}&body=${encodeURIComponent(String(body ?? ''))}`
+    void shell.openExternal(`mailto:${SUPPORT_EMAIL}?${q}`)
+  })
   ipcMain.handle(IPC.serviceSave, (_e, service: Service) => db.saveService(service))
   ipcMain.handle(IPC.serviceList, () => db.listServiceSummaries())
   ipcMain.handle(IPC.serviceGet, (_e, id: string) => db.getService(id))
@@ -384,6 +437,7 @@ function registerIpc(): void {
     if (path) {
       const summary = await restoreBackup(path)
       notifyBibles()
+      songsEdited()
       return { path, summary }
     }
     if (!operatorWin) return null
@@ -395,6 +449,7 @@ function registerIpc(): void {
     if (pick.canceled || !pick.filePaths[0]) return null
     const summary = await restoreBackup(pick.filePaths[0])
     notifyBibles()
+    songsEdited()
     return { path: pick.filePaths[0], summary }
   })
   // ----- automatic backups -----
@@ -647,6 +702,10 @@ app.whenReady().then(async () => {
     }
   }, 300)
   if (process.env['NL_SNAPSHOT_DIR']) runSnapshot(process.env['NL_SNAPSHOT_DIR'])
+  initCloudSync({
+    status: (st) => sendOperator(IPC.cloudStatus, st),
+    songs: (c) => sendOperator(IPC.cloudSongsChanged, c)
+  })
   startUpdateChecks({
     enabled: () => db.getSettings()['updateCheck'] !== false,
     skipped: () => {

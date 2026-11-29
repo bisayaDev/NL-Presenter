@@ -90,21 +90,42 @@ export function openDb(file: string): void {
       at INTEGER NOT NULL,
       UNIQUE (song_id, service_id, day)
     );
+    CREATE TABLE IF NOT EXISTS cloud_songs (
+      song_id TEXT PRIMARY KEY,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cloud_index (
+      song_id TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cloud_conflicts (
+      song_id TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `)
 }
 
 export const getDb = (): DatabaseSync => db
 
+let txDepth = 0
+/** One transaction; a tx() inside another just joins the outer one. */
 const tx = <T>(fn: () => T): T => {
+  if (txDepth > 0) return fn()
   db.exec('BEGIN')
+  txDepth++
+  let r: T
   try {
-    const r = fn()
-    db.exec('COMMIT')
-    return r
+    r = fn()
   } catch (e) {
+    txDepth--
     db.exec('ROLLBACK')
     throw e
   }
+  txDepth--
+  db.exec('COMMIT')
+  return r
 }
 
 // ---------- songs ----------
@@ -144,8 +165,14 @@ export function listSongs(): Song[] {
   return db.prepare('SELECT * FROM songs ORDER BY title COLLATE NOCASE').all().map(toSong)
 }
 
-export function saveSong(s: Song): Song {
-  const song = { ...s, updatedAt: Date.now() }
+export function getSong(id: string): Song | null {
+  const r = db.prepare('SELECT * FROM songs WHERE id = ?').get(id)
+  return r ? toSong(r) : null
+}
+
+/** `keepTime`: write the song's own updatedAt (cloud sync copying a library version) instead of now. */
+export function saveSong(s: Song, keepTime = false): Song {
+  const song = keepTime && Number.isFinite(s.updatedAt) ? s : { ...s, updatedAt: Date.now() }
   db.prepare(
     `INSERT INTO songs (id, title, author, tags, slides, key, template_id, copyright, ccli, language_mode, bpm, time_signature, arrangement, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -173,8 +200,74 @@ export function saveSong(s: Song): Song {
 }
 
 export function saveSongs(songs: Song[]): void {
-  tx(() => songs.forEach(saveSong))
+  tx(() => songs.forEach((s) => saveSong(s)))
 }
+
+// ---------- cloud library sync ----------
+// cloud_songs: songs this computer syncs with the library, and the version (updatedAt) both last agreed on
+//   (0: uploading, not agreed yet). A local song whose updatedAt differs has changes to upload; a row with
+//   no local song was deleted here.
+// cloud_index: every song in the library (the full song), for the library list and downloads.
+// cloud_conflicts: the library's version of songs changed both here and in the library, waiting for the user.
+
+export function cloudKnown(): Map<string, number> {
+  return new Map(db.prepare('SELECT song_id, updated_at FROM cloud_songs').all().map((r) => [r.song_id as string, r.updated_at as number]))
+}
+
+export function setCloudKnown(id: string, updatedAt: number | null): void {
+  if (updatedAt == null) db.prepare('DELETE FROM cloud_songs WHERE song_id = ?').run(id)
+  else
+    db.prepare('INSERT INTO cloud_songs (song_id, updated_at) VALUES (?, ?) ON CONFLICT(song_id) DO UPDATE SET updated_at=excluded.updated_at').run(id, updatedAt)
+}
+
+/** Forget everything about the library (leaving or joining another): songs stay, unlinked. */
+export function clearCloud(): void {
+  db.exec('DELETE FROM cloud_songs; DELETE FROM cloud_index; DELETE FROM cloud_conflicts;')
+}
+
+export function cloudIndexPut(s: Song): void {
+  db.prepare(
+    'INSERT INTO cloud_index (song_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(song_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at'
+  ).run(s.id, JSON.stringify(s), s.updatedAt)
+}
+
+export function cloudIndexDelete(id: string): void {
+  db.prepare('DELETE FROM cloud_index WHERE song_id = ?').run(id)
+}
+
+export function cloudIndex(): Song[] {
+  return db.prepare('SELECT data FROM cloud_index').all().map((r) => JSON.parse(r.data as string) as Song)
+}
+
+export const cloudIndexSize = (): number => Number(db.prepare('SELECT COUNT(*) AS n FROM cloud_index').get()?.n ?? 0)
+
+export function cloudConflictPut(s: Song): void {
+  db.prepare(
+    'INSERT INTO cloud_conflicts (song_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(song_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at'
+  ).run(s.id, JSON.stringify(s), s.updatedAt)
+}
+
+export function cloudConflicts(): Song[] {
+  return db.prepare('SELECT data FROM cloud_conflicts').all().map((r) => JSON.parse(r.data as string) as Song)
+}
+
+export function cloudConflictDelete(id: string): void {
+  db.prepare('DELETE FROM cloud_conflicts WHERE song_id = ?').run(id)
+}
+
+/** Point saved services and the usage log at another song id (a local duplicate merged into the library's copy). */
+export function remapSongId(from: string, to: string): void {
+  const a = JSON.stringify(from).slice(1, -1)
+  const b = JSON.stringify(to).slice(1, -1)
+  tx(() => {
+    db.prepare(`UPDATE services SET items = replace(items, ?, ?) WHERE instr(items, ?) > 0`).run(`"sourceId":"${a}"`, `"sourceId":"${b}"`, `"sourceId":"${a}"`)
+    db.prepare('UPDATE OR IGNORE song_usage SET song_id = ? WHERE song_id = ?').run(to, from)
+    db.prepare('DELETE FROM song_usage WHERE song_id = ?').run(from)
+  })
+}
+
+/** Run several writes as one transaction. */
+export const inTx = tx
 
 export function deleteSong(id: string): void {
   db.prepare('DELETE FROM songs WHERE id = ?').run(id)

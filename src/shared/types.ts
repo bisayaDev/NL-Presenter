@@ -314,6 +314,67 @@ export interface UpdateStatus {
   skipped: string | null // setting `updateSkip`: "Skip this version"
 }
 
+/** Private cloud song library (joined with an access code from the developer). */
+export type CloudError = 'invalid_code' | 'offline' | 'server'
+
+export interface CloudStatus {
+  /** null: not joined. `codeHint`: the code's last group, to tell libraries apart without showing the code. */
+  library: { name: string; codeHint: string } | null
+  syncing: boolean
+  lastSyncAt: number | null
+  error: CloudError | null
+  /** Changes to synced songs not uploaded yet (edited, newly uploaded or deleted songs). */
+  pending: number
+  /** Ids of the songs on this computer that sync with the library. */
+  linked: string[]
+  /** Songs in the library (including ones not on this computer). */
+  librarySongs: number
+  /** Songs changed both here and in the library, waiting for the user to choose. */
+  conflicts: number
+}
+
+/** One song of the library, for the library list. */
+export interface CloudLibrarySong {
+  id: string
+  title: string
+  author?: string
+  updatedAt: number
+  onThisComputer: boolean
+}
+
+/**
+ * Upload or download hit a song with the same title on the other side. `replace`: one song (the library's
+ * id) with the words being moved; `both`: the song on this computer that isn't shared yet is renamed `newTitle`.
+ */
+export interface CloudDuplicate {
+  id: string // the song being uploaded (local id) or downloaded (library id)
+  title: string
+  otherTitle: string
+  newTitle: string
+}
+export type CloudDuplicateChoice = 'replace' | 'both'
+export type CloudTransfer = { ok: true; count: number } | { ok: false; duplicates: CloudDuplicate[] } | { ok: false; error: CloudError }
+
+/** A song changed here and in the library since they last agreed. */
+export interface CloudConflict {
+  id: string
+  title: string
+  libraryTitle: string
+  mineAt: number | null // null: deleted here
+  libraryAt: number
+  newTitle: string // the name "Keep both" gives this computer's version
+}
+export type CloudConflictChoice = 'library' | 'mine' | 'both'
+
+/** What a code opens, shown before joining. */
+export type CloudPreview = { ok: true; name: string; songs: number } | { ok: false; error: CloudError }
+
+/** Sent to the operator window after a sync changed the song library. `renamed`: [old id, library id] merges. */
+export interface CloudSongsChanged {
+  songs: Song[]
+  renamed: [string, string][]
+}
+
 export interface Bootstrap {
   songs: Song[]
   service: Service | null

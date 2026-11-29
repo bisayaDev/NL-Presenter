@@ -3,9 +3,11 @@ import { stripChords } from '@shared/chords'
 import type { Song, SongUsage } from '@shared/types'
 import SlideView from '@/components/SlideView'
 import { modalBlocks } from '@/lib/modal'
-import { BarChart3, Download, Globe, Music, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react'
+import { BarChart3, Cloud, CloudAlert, CloudCheck, Download, Globe, Music, Pencil, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react'
 import UsageReport from '@/components/UsageReport'
 import FindSongDialog from '@/components/FindSongDialog'
+import CloudLibraryDialog, { useCloudStatus, useCloudTransfer } from '@/components/CloudLibraryDialog'
+import { useModal } from '@/lib/modal'
 import { NoSongMatch } from '@/components/EmptyStates'
 import { parseDay, today } from '@/lib/serviceDates'
 import { getLocale, tn, useT } from '@/i18n'
@@ -60,6 +62,10 @@ export default function SongsTab() {
   const [sort, setSort] = useState<'title' | 'last' | 'most'>('title')
   const [reportOpen, setReportOpen] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
+  const [cloudOpen, setCloudOpen] = useState(false)
+  const cloud = useCloudStatus()
+  const linked = useMemo(() => new Set(cloud?.linked ?? []), [cloud?.linked])
+  const [askDelete, setAskDelete] = useState<Song | null>(null)
   useEffect(() => {
     const load = (): void => {
       window.nl.usage.report().then((rows) => setUsage(new Map(rows.map((r) => [r.songId, r]))))
@@ -104,10 +110,15 @@ export default function SongsTab() {
   }
   const remove = (id: string): void => {
     const song = songs.find((s) => s.id === id)
-    if (!song || !window.confirm(t('songs.confirmDelete', { title: song.title }))) return
+    if (!song) return
+    // A song shared with the cloud library: ask whether it leaves the library too.
+    if (linked.has(id)) return setAskDelete(song)
+    if (window.confirm(t('songs.confirmDelete', { title: song.title }))) removeNow(id, false)
+  }
+  const removeNow = (id: string, keepInLibrary: boolean): void => {
     const i = shown.findIndex((s) => s.id === id)
     const after = shown[i + 1] ?? shown[i - 1] ?? null
-    deleteSong(id)
+    deleteSong(id, keepInLibrary)
     setSelId(after?.id ?? null)
     listRef.current?.focus()
   }
@@ -227,6 +238,7 @@ export default function SongsTab() {
         >
           <Download size={15} /> <span className="whitespace-nowrap">{t('songs.exportCount', { count: results.length })}</span>
         </button>
+        <CloudButton status={cloud} onClick={() => setCloudOpen(true)} />
         <button
           onClick={() => setReportOpen(true)}
           title={t('songs.usageHint')}
@@ -296,6 +308,11 @@ export default function SongsTab() {
               <div className="flex items-center gap-2">
                 <span className="truncate text-[14px] font-medium">{s.title}</span>
                 <span className="rounded-full bg-panel-3 px-1.5 text-[10.5px] text-muted">{s.slides.length}</span>
+                {linked.has(s.id) && (
+                  <span title={t('songs.cloud.inLibraryHint')} className="text-accent-text">
+                    <Cloud size={12} />
+                  </span>
+                )}
               </div>
               <div className="truncate text-[12px] text-muted">
                 {s.author ?? t('songs.unknownAuthor')} {s.tags.length > 0 && <span className="text-dim">· {s.tags.join(', ')}</span>}
@@ -334,6 +351,7 @@ export default function SongsTab() {
       {selected && (
         <SongPreview
           song={selected}
+          cloud={cloud?.library ? (linked.has(selected.id) ? 'shared' : 'local') : null}
           lastUsed={usage.get(selected.id)}
           onAdd={() => add(selected.id, selected.title)}
           onEdit={() => openSongEditor(selected.id)}
@@ -344,6 +362,17 @@ export default function SongsTab() {
       </div>
 
       {reportOpen && <UsageReport onClose={() => setReportOpen(false)} />}
+      {cloudOpen && <CloudLibraryDialog status={cloud} onClose={() => setCloudOpen(false)} />}
+      {askDelete && (
+        <DeleteSharedSong
+          song={askDelete}
+          onClose={() => setAskDelete(null)}
+          onDelete={(keepInLibrary) => {
+            removeNow(askDelete.id, keepInLibrary)
+            setAskDelete(null)
+          }}
+        />
+      )}
       {findOpen && <FindSongDialog initialQuery={q} onClose={() => setFindOpen(false)} onImported={toast} />}
       {flash && (
         <div className="pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2 rounded-lg bg-panel-3 px-4 py-2 text-[13px] shadow-2xl ring-1 ring-line">
@@ -357,6 +386,7 @@ export default function SongsTab() {
 /** Right-hand pane: the selected song's slides as the audience will see them, plus its details and actions. */
 function SongPreview({
   song,
+  cloud,
   lastUsed,
   onAdd,
   onEdit,
@@ -364,6 +394,8 @@ function SongPreview({
   onClose
 }: {
   song: Song
+  /** Cloud library: this song is shared, only here, or there's no library (null). */
+  cloud: 'shared' | 'local' | null
   lastUsed?: SongUsage
   onAdd: () => void
   onEdit: () => void
@@ -374,6 +406,7 @@ function SongPreview({
   const state = useApp()
   const look = itemLook(state, { templateId: song.templateId })
   const lookName = song.templateId ? (findTemplate(state, song.templateId)?.name ?? t('songs.missingLook')) : t('songs.defaultLook')
+  const upload = useCloudTransfer('upload')
   return (
     <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel">
       <div className="flex items-start gap-2 border-b border-line p-3">
@@ -392,7 +425,21 @@ function SongPreview({
         <dd className="truncate">{lookName}</dd>
         <dt className="text-dim">{t('songs.lastUsed')}</dt>
         <dd className="truncate">{lastUsed ? `${usedAgo(lastUsed.last)} · ${lastUsed.count}×` : t('songs.never')}</dd>
+        {cloud && (
+          <>
+            <dt className="text-dim">{t('songs.cloud.button')}</dt>
+            <dd className="flex min-w-0 items-center gap-2">
+              <span className="truncate">{cloud === 'shared' ? t('songs.cloud.statusShared') : t('songs.cloud.statusLocal')}</span>
+              {cloud === 'local' && (
+                <button onClick={() => void upload.run([song.id])} className="shrink-0 text-accent-text hover:underline">
+                  {t('songs.cloud.uploadOne')}
+                </button>
+              )}
+            </dd>
+          </>
+        )}
       </dl>
+      {upload.prompt}
       <div className="grid grid-cols-3 gap-1.5 border-b border-line p-3">
         <button
           onClick={onAdd}
@@ -440,6 +487,71 @@ function SongPreview({
         </div>
       </div>
     </aside>
+  )
+}
+
+/** Toolbar: the cloud library, with its sync state (syncing, synced, problem) at a glance. */
+function CloudButton({ status, onClick }: { status: ReturnType<typeof useCloudStatus>; onClick: () => void }) {
+  const { t, tn } = useT()
+  const lib = status?.library
+  const Icon = !lib ? Cloud : status.syncing ? RefreshCw : status.error ? CloudAlert : CloudCheck
+  const hint = !lib
+    ? t('songs.cloud.buttonHint')
+    : status.conflicts
+      ? tn('songs.cloud.buttonDecisions', status.conflicts)
+      : status.error
+      ? t('songs.cloud.buttonProblem', { name: lib.name })
+      : status.pending
+        ? tn('songs.cloud.pendingCount', status.pending)
+        : t('songs.cloud.buttonSynced', { name: lib.name })
+  return (
+    <button
+      onClick={onClick}
+      title={hint}
+      className={`flex h-9 min-w-0 items-center gap-1.5 rounded-md border px-3 text-[13px] hover:border-accent hover:text-accent-text ${
+        lib && status.error ? 'border-live/50 text-live' : 'border-line text-muted'
+      }`}
+    >
+      <Icon size={15} className={`shrink-0 ${lib && status.syncing ? 'animate-spin' : ''}`} />
+      <span className="max-w-[140px] truncate whitespace-nowrap">{lib ? lib.name : t('songs.cloud.button')}</span>
+      {lib && status.conflicts > 0 && <span className="rounded-full bg-live px-1.5 text-[10.5px] font-semibold text-white">{status.conflicts}</span>}
+    </button>
+  )
+}
+
+/** Deleting a song that is shared with the cloud library: only here, or also out of the library. */
+function DeleteSharedSong({ song, onClose, onDelete }: { song: Song; onClose: () => void; onDelete: (keepInLibrary: boolean) => void }) {
+  useModal(true, onClose)
+  const { t } = useT()
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="w-[min(460px,92vw)] overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+        <div className="px-5 py-4">
+          <div className="text-[15px] font-semibold">{t('songs.cloud.deleteTitle', { title: song.title })}</div>
+          <p className="mt-1 text-[12.5px] text-muted">{t('songs.cloud.deleteInfo')}</p>
+        </div>
+        <div className="flex flex-col gap-2 border-t border-line px-5 py-3">
+          <button
+            autoFocus
+            onClick={() => onDelete(true)}
+            className="rounded-md border border-line px-3 py-2 text-left text-[13px] hover:border-accent hover:text-accent-text"
+          >
+            {t('songs.cloud.deleteHere')}
+            <span className="block text-[11.5px] text-muted">{t('songs.cloud.deleteHereHint')}</span>
+          </button>
+          <button
+            onClick={() => onDelete(false)}
+            className="rounded-md border border-live/40 px-3 py-2 text-left text-[13px] text-live hover:bg-live/15"
+          >
+            {t('songs.cloud.deleteEverywhere')}
+            <span className="block text-[11.5px] text-muted">{t('songs.cloud.deleteEverywhereHint')}</span>
+          </button>
+          <button onClick={onClose} className="self-end rounded-md px-3 py-1.5 text-[13px] text-muted hover:bg-panel-2 hover:text-fg">
+            {t('common.cancel')}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 

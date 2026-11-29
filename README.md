@@ -297,6 +297,23 @@ top bar; the operator can reply. History lasts for the current sharing session.
   opens in the song editor unsaved, with a banner, for checking. The window also opens SongSelect's search in the browser
   and imports or takes dropped song files (one file opens in the editor; several are added straight away).
 
+## Cloud song library
+
+- **Songs tab → Cloud.** Several computers share songs through a private library on the server. There are no accounts:
+  a library opens with an access code (`NLP-XXXX-XXXX-XXXX`) the developer hands out by email (*Request a code* opens
+  an email to `SUPPORT_EMAIL` in `src/shared/cloud.ts`). The eye button shows the full code, with a copy button.
+- **Nothing moves by itself.** The *Library* tab lists every library song (on this computer or not): *Download* or
+  *Remove from library*. *Only on this computer* lists the rest: *Upload* (also from the song preview). Shared songs
+  have a cloud mark in the list, and their edits sync both ways at start-up, every 3 minutes and 4 s after a save.
+- **Never merged.** A title already on the other side asks: *Replace*, or *Keep both*, where the song that isn't shared yet
+  gets a number ("Amazing Grace (2)") and keeps its lyrics. A shared song edited on two computers waits under
+  *Needs your decision*: the library's version, mine, or both.
+- **Deleting a shared song** asks whether to delete it only here or remove it from the library too. Songs removed from
+  the library stay on the computers that have them, unlinked. Leaving a library unlinks everything and keeps every song.
+- Only text and song settings sync, not backgrounds or media. Local SQLite stays the main copy and works offline.
+  Code: `src/main/cloudSync.ts` (tables `cloud_songs`, `cloud_index`, `cloud_conflicts`), `CloudLibraryDialog.tsx`.
+  Server side (Supabase, own `nlp` schema) and how to create or revoke codes: [supabase/README.md](supabase/README.md).
+
 ## Text slides, bilingual lyrics, copyright
 
 - **Text slides** (Presentation "+" → Text slides; item kind `text`): announcements and sermon points. *Edit slides*
